@@ -1,0 +1,124 @@
+substitutions:
+  devicename: czujnik-termiczny-mini-amg
+  friendly: "Czujnik termiczny AMG8833"
+  mqtt_prefix: "home/${devicename}"
+  mqtt_client_id: "${devicename}-160"
+
+esphome:
+  name: ${devicename}
+  friendly_name: ${friendly}
+  comment: "AMG8833 mini – stabilized MQTT + protected background learning"
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+wifi:
+  ssid: "ssid"
+  password: "password"
+  power_save_mode: none
+  fast_connect: true
+  use_address: 192.168.50.158
+  ap:
+    ssid: "${devicename}-AP"
+    password: "fallback-password"
+
+captive_portal:
+
+web_server:
+  port: 80
+
+ota:
+  - platform: esphome
+    password: "ota-password"
+  - platform: web_server
+
+api:
+  encryption:
+    key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  reboot_timeout: 0s
+
+i2c:
+  id: bus_a
+  sda: GPIO5
+  scl: GPIO4
+  frequency: 100kHz
+  scan: true
+
+i2c_device:
+  id: amg_dev
+  i2c_id: bus_a
+  address: 0x69
+
+mqtt:
+  broker: 192.168.50.8
+  port: 1883
+  username: "user"
+  password: "pass"
+  topic_prefix: ${mqtt_prefix}
+  client_id: ${mqtt_client_id}
+  reboot_timeout: 0s
+  clean_session: true
+  discover_ip: true
+  discovery: false
+
+safe_mode:
+  disabled: false
+  reboot_timeout: 5min
+  num_attempts: 10
+
+globals:
+  - id: bg_reset_req
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+sensor:
+  - platform: template
+    name: "AMG Tmin"
+    id: amg_tmin
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+binary_sensor:
+  - platform: template
+    name: "AMG Obecnosc"
+    id: amg_obecnosc
+
+  - platform: template
+    name: "AMG Tlo Skalibrowane"
+    id: amg_tlo_ok
+
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          const uint8_t REG_PIXELS = 0x80;
+          uint8_t raw[128];
+          auto err = id(amg_dev).read_register(REG_PIXELS, raw, sizeof(raw));
+          if (err != esphome::i2c::ERROR_OK) {
+            id(amg_obecnosc).publish_state(false);
+            return;
+          }
+
+          float tmin = 999.0f;
+          for (int i = 0; i < 64; i++) {
+            uint8_t lo = raw[i * 2 + 0];
+            uint8_t hi = raw[i * 2 + 1];
+            int16_t v = (int16_t)((hi << 8) | lo);
+            v &= 0x0FFF;
+            if (v & 0x0800) v -= 4096;
+            float t = (float)v * 0.25f;
+            if (t < tmin) tmin = t;
+          }
+          id(amg_tmin).publish_state(tmin);
+          id(amg_tlo_ok).publish_state(true);
